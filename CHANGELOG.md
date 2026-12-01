@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows
   folder of another case, as on FAT, exFAT or SMB drives on Linux. Changing
   only the case of a folder's name (`Photos` to `photos`) deleted every file in
   it, and renaming `a` to `b` merged it into an existing `B`.
+- Rename a file to a change of case only (`notes.txt` to `Notes.txt`) where
+  rclone knows the filesystem ignores case, as on macOS, which was refused as
+  a name already in use. Where rclone does not know, as on FAT, exFAT or SMB
+  drives on Linux (reported case-sensitive however they behave), the move
+  would delete the file: the refusal now explains that and suggests renaming
+  through another name, which works.
 
 ## [0.1.1] - 2026-11-15
 

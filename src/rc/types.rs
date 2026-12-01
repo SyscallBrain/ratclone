@@ -81,6 +81,23 @@ pub struct RcAbout {
     pub objects: Option<u64>,
 }
 
+/// `operations/fsinfo`: what rclone can do on a filesystem, as it sees it. Only
+/// the one feature a rename depends on is read; the rest is ignored.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct RcFsInfo {
+    pub features: RcFeatures,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct RcFeatures {
+    /// Whether rclone itself takes care of a change of case, moving the file
+    /// through a temporary name. The local backend reports every filesystem on
+    /// Linux as case-sensitive, however it really behaves.
+    pub case_insensitive: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RcStats {

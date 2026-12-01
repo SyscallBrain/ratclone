@@ -109,7 +109,30 @@ async fn rename_never_lands_on_another_entry() {
     assert!(!root.join("d2/x.txt").exists());
     // A change of case only is a rename like any other.
     backend.rename(&tst("b.txt"), "B.txt", false).await.unwrap();
-    assert!(root.join("B.txt").exists());
+    // The real names: on a filesystem that ignores case (macOS) `exists()` answers
+    // for `b.txt` whatever was renamed.
+    let names: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.contains(&"B.txt".to_string()), "{names:?}");
+    assert!(!names.contains(&"b.txt".to_string()), "{names:?}");
+}
+
+#[tokio::test]
+async fn a_change_of_case_never_lands_on_another_entry() {
+    let Some((f, backend)) = setup() else { return };
+    let root = &f.root;
+    std::fs::write(root.join("b.txt"), "b").unwrap();
+    std::fs::write(root.join("B.txt"), "keep me").unwrap();
+    // On a filesystem that ignores case (macOS) the second write replaced the first.
+    if std::fs::read_to_string(root.join("b.txt")).unwrap() != "b" {
+        return;
+    }
+    let e = backend.rename(&tst("b.txt"), "B.txt", false).await.unwrap_err();
+    assert!(e.to_string().contains("already exists"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b");
+    assert_eq!(std::fs::read_to_string(root.join("B.txt")).unwrap(), "keep me");
 }
 
 // rclone moves a folder into whatever folder the new name finds. Where the
@@ -184,6 +207,63 @@ async fn a_folder_changes_case_where_the_filesystem_keeps_case() {
     backend.rename(&tst("Photos"), "photos", true).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("photos/a.jpg")).unwrap(), "a");
     assert!(!root.join("Photos").exists());
+}
+
+// Where the filesystem ignores case, a file's own name answers to the new one,
+// so `stat` alone cannot tell the file from another entry. What rclone knows
+// about the filesystem decides between a safe rename and a clear refusal.
+
+#[tokio::test]
+async fn a_file_changes_case_only_where_rclone_knows_it_can() {
+    let Some((f, backend)) = setup() else { return };
+    let Some(ci) = CaseInsensitiveDir::over(&f) else {
+        return;
+    };
+    std::fs::write(ci.path.join("notes.txt"), "keep me").unwrap();
+    let notes = Location::new(Remote::Local, &ci.path.join("notes.txt").display().to_string());
+    let names = || {
+        std::fs::read_dir(&ci.backing)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    // On macOS rclone knows the filesystem ignores case and moves the file
+    // through a temporary name; on Linux it reports FAT, exFAT and SMB as
+    // case-sensitive, and the move would delete the file.
+    let info: ratclone::rc::types::RcFsInfo =
+        f.rc.call_typed("operations/fsinfo", serde_json::json!({ "fs": "/" }))
+            .await
+            .unwrap();
+    let result = backend.rename(&notes, "Notes.txt", false).await;
+    if info.features.case_insensitive {
+        result.unwrap();
+        assert_eq!(names(), ["Notes.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(ci.backing.join("Notes.txt")).unwrap(),
+            "keep me"
+        );
+    } else {
+        let e = result.unwrap_err();
+        assert!(e.to_string().contains("ignores case"), "{e}");
+        assert_eq!(names(), ["notes.txt"]);
+        assert_eq!(
+            std::fs::read_to_string(ci.backing.join("notes.txt")).unwrap(),
+            "keep me"
+        );
+    }
+    // The way the message suggests: through another name, then to the wanted
+    // case. Another file: the refused lookups above still ring in the test
+    // mount's cache, and answer for a file that is no longer there.
+    std::fs::write(ci.path.join("other.txt"), "keep me too").unwrap();
+    let other = Location::new(Remote::Local, &ci.path.join("other.txt").display().to_string());
+    backend.rename(&other, "other.tmp", false).await.unwrap();
+    let tmp = Location::new(Remote::Local, &ci.path.join("other.tmp").display().to_string());
+    backend.rename(&tmp, "Other.txt", false).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ci.backing.join("Other.txt")).unwrap(),
+        "keep me too"
+    );
+    assert!(names().iter().any(|n| *n == "Other.txt"));
 }
 
 #[tokio::test]

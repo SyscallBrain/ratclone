@@ -14,7 +14,8 @@ use super::{
 };
 use crate::location::{Location, Remote};
 use crate::rc::types::{
-    RcAbout, RcConfigOut, RcJobId, RcJobStatus, RcList, RcListItem, RcOption, RcProviders, RcStats, RcVersion,
+    RcAbout, RcConfigOut, RcFsInfo, RcJobId, RcJobStatus, RcList, RcListItem, RcOption, RcProviders, RcStats,
+    RcVersion,
 };
 use crate::rc::{RcError, UnixRc};
 use crate::transfer::spec::{FileProgress, TransferKind, TransferProgress, TransferSpec, aggregate};
@@ -67,6 +68,18 @@ impl RcBackend {
             Err(RcError::Api { status: 404, .. }) => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Whether rclone knows the filesystem of `loc` ignores case. It then moves a
+    /// file whose name changes only its case through a temporary name; where it
+    /// does not, as on FAT, exFAT or SMB drives on Linux (reported case-sensitive
+    /// whatever the filesystem really is), the move deletes the file instead.
+    async fn fs_ignores_case(&self, loc: &Location) -> Result<bool, BackendError> {
+        let info: RcFsInfo = self
+            .rc
+            .call_typed("operations/fsinfo", json!({ "fs": loc.fs() }))
+            .await?;
+        Ok(info.features.case_insensitive)
     }
 
     /// Write `names` (one per line, relative to the source folder) for `--files-from-raw`.
@@ -311,15 +324,39 @@ impl Backend for RcBackend {
         // rclone moves onto whatever has the new name: a file is overwritten, a folder
         // merged into. The pane refuses names it shows, but its listing may be old,
         // and some services (Dropbox, OneDrive) find `photo.jpg` when asked for
-        // `Photo.JPG`. Look right before moving. The entry itself answering to the
-        // new name is a change of case only, which is fine.
+        // `Photo.JPG`. Look right before moving.
         if let Some(taken) = self.stat(&to).await?
             && taken.name != from.name()
         {
-            return Err(BackendError::Other(format!(
-                "“{}” already exists here",
-                taken.name
-            )));
+            // Where the filesystem ignores case the entry itself answers to the new
+            // name, and the local backend of macOS answers with the name it was
+            // asked for, so `Notes.txt` looks like another entry while it is
+            // `notes.txt` itself. The folder's real names tell the two apart: only
+            // another entry matching the new name, in whatever case, is a file to
+            // keep away from.
+            let wanted = new_name.to_lowercase();
+            let case_only = !is_dir
+                && wanted == from.name().to_lowercase()
+                && !self
+                    .list(&parent)
+                    .await?
+                    .iter()
+                    .any(|e| e.name != from.name() && e.name.to_lowercase() == wanted);
+            if !case_only {
+                return Err(BackendError::Other(format!(
+                    "“{}” already exists here",
+                    taken.name
+                )));
+            }
+            // rclone renames through a temporary name only where it knows the
+            // filesystem ignores case; anywhere else the move deletes the file.
+            if !self.fs_ignores_case(from).await? {
+                return Err(BackendError::Other(format!(
+                    "this filesystem ignores case: “{new_name}” is “{}” itself; \
+                     rename it to another name first",
+                    from.name()
+                )));
+            }
         }
         // `stat` finds a folder only by its exact name. Where the filesystem ignores
         // case (FAT, exFAT or SMB on Linux), `photos` still opens `Photos`, and moving
