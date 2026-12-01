@@ -13,15 +13,18 @@ fn daemon_wrapper_excludes_inherited_credentials_and_remotes() {
         .tempdir()
         .unwrap();
     let wrapper = common::isolated_rclone(std::path::Path::new("/usr/bin/env"), dir.path());
-    let output = std::process::Command::new(wrapper)
-        .env_clear()
+    let mut cmd = std::process::Command::new(&wrapper);
+    cmd.env_clear()
         .env("RCLONE_CONFIG_TST_REMOTE", "/personal/files")
         .env("RCLONE_CONFIG_PASS", "private-password")
         .env("AWS_SECRET_ACCESS_KEY", "private-key")
         .env("HOME", "/personal/home")
         .env("PATH", "/fake/browser/path")
-        .output()
-        .unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // Tests run in parallel: a wrapper just written can still be open for
+    // writing in a child another test forked but not yet exec'd.
+    let output = common::spawn(&mut cmd).wait_with_output().unwrap();
     assert!(output.status.success());
     let env = String::from_utf8(output.stdout).unwrap();
     assert!(!env.contains("private-") && !env.contains("/personal/"), "{env}");
