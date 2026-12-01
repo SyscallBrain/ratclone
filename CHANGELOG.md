@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-01
+
 ### Fixed
 
 - Keep background transfers running with rclone 1.68.0, whose `job/list`
